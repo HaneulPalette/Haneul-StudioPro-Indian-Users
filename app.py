@@ -3053,3 +3053,459 @@ logger.info(
 )
 
 
+
+
+# ============================================================
+# SECTION 17 — SECURE PREMIUM REPORT DOWNLOAD HANDLER
+# ============================================================
+
+def download_verified_report(user_id):
+    """
+    Creates a fresh premium PDF after rechecking payment
+    verification on the server.
+
+    Returns:
+        pdf_path: File path for the Gradio File component.
+        status_html: Customer-facing status message.
+    """
+
+    import html as html_lib
+
+    try:
+        if not user_id or not isinstance(user_id, str):
+            return (
+                None,
+                """
+                <div class="status-error">
+                    Please provide a valid User ID.
+                </div>
+                """
+            )
+
+        # Generate the PDF.
+        # Section 16 checks Google Sheets verification again
+        # immediately before report generation.
+        pdf_path = generate_verified_premium_pdf(user_id)
+
+        if not pdf_path:
+            raise RuntimeError("The report file was not generated.")
+
+        logger.info(
+            "Verified report download prepared for User ID: %s",
+            user_id
+        )
+
+        return (
+            pdf_path,
+            """
+            <div class="status-success">
+                Your premium report is ready.
+                Use the download control to save your PDF.
+            </div>
+            """
+        )
+
+    except PermissionError:
+        logger.warning(
+            "Unauthorised report download attempt for User ID: %s",
+            user_id
+        )
+
+        return (
+            None,
+            """
+            <div class="status-pending">
+                Your payment has not yet been verified.
+                Your premium report is still locked.
+                Please check again after verification.
+            </div>
+            """
+        )
+
+    except Exception:
+        logger.exception(
+            "Report download failed for User ID: %s",
+            user_id
+        )
+
+        return (
+            None,
+            """
+            <div class="status-error">
+                We could not prepare your report right now.
+                Please try again later.
+            </div>
+            """
+        )
+
+
+logger.info(
+    "Section 17 loaded: secure premium report download handler."
+)
+
+
+
+# ============================================================
+# SECTION 18 — COMPLETE GRADIO CUSTOMER INTERFACE
+# ============================================================
+
+
+# -------------------------
+# 1. MAIN ANALYSIS CALLBACK
+# -------------------------
+
+def handle_analysis_and_payment(
+    customer_name,
+    photo1,
+    photo2,
+    photo3
+):
+    """
+    Runs analysis, saves pending data to Google Drive,
+    and prepares the customer's payment instructions.
+    """
+
+    if not customer_name or not customer_name.strip():
+        return (
+            None,
+            None,
+            "",
+            """
+            <div class="status-pending">
+                Please enter your name before starting the analysis.
+            </div>
+            """,
+            ""
+        )
+
+    # Run analysis and save it to Google Drive.
+    user_id, customer_record, preview_html, status_html = (
+        run_customer_analysis_with_drive(
+            photo1,
+            photo2,
+            photo3
+        )
+    )
+
+    # Do not prepare payment if analysis or Drive storage failed.
+    if not user_id or not customer_record:
+        return (
+            None,
+            None,
+            preview_html or "",
+            status_html or "",
+            ""
+        )
+
+    # Prepare the customer's payment instructions.
+    payment_html = create_customer_payment_step(
+        customer_name.strip(),
+        user_id
+    )
+
+    return (
+        user_id,
+        customer_record,
+        preview_html,
+        status_html,
+        payment_html
+    )
+
+
+# -------------------------
+# 2. PAYMENT STATUS CALLBACK
+# -------------------------
+
+def refresh_customer_payment_status(user_id):
+    """
+    Refresh payment status directly from Google Sheets.
+    """
+
+    if not user_id:
+        return """
+        <div class="status-pending">
+            Complete your analysis first.
+        </div>
+        """
+
+    return create_payment_status_display(user_id)
+
+
+# -------------------------
+# 3. REPORT DOWNLOAD CALLBACK
+# -------------------------
+
+def handle_report_download(user_id):
+    """
+    Generate and return the verified customer's PDF.
+    """
+
+    if not user_id:
+        return (
+            None,
+            """
+            <div class="status-pending">
+                Please complete your analysis first.
+            </div>
+            """
+        )
+
+    return download_verified_report(user_id)
+
+
+# ============================================================
+# 4. BUILD THE GRADIO APPLICATION
+# ============================================================
+
+with gr.Blocks(
+    title=APP_TITLE,
+    css=PREMIUM_CSS
+) as demo:
+
+    # Server-side session state.
+    # These values are not displayed as editable customer inputs.
+    customer_user_id = gr.State(value=None)
+
+    customer_record_state = gr.State(value=None)
+
+    # -------------------------
+    # WELCOME SCREEN
+    # -------------------------
+
+    gr.HTML(
+        value=create_welcome_screen()
+    )
+
+    gr.Markdown(
+        """
+        <div style="text-align:center; margin:20px 0;">
+            <h2>Begin Your Personal Analysis</h2>
+            <p>
+                Follow the steps below to receive your
+                personalised Haneul Studio Pro report.
+            </p>
+        </div>
+        """
+    )
+
+    # -------------------------
+    # CUSTOMER DETAILS
+    # -------------------------
+
+    with gr.Column(elem_classes=["section-card"]):
+
+        gr.Markdown("## Your Details")
+
+        customer_name_input = gr.Textbox(
+            label="Your Full Name",
+            placeholder="Enter your full name",
+            max_lines=1
+        )
+
+    # -------------------------
+    # PHOTO UPLOAD SECTION
+    # -------------------------
+
+    (
+        photo1_input,
+        photo2_input,
+        photo3_input,
+        photo_upload_status,
+        analyse_button,
+    ) = create_upload_interface()
+
+    # -------------------------
+    # ANALYSIS RESULTS
+    # -------------------------
+
+    with gr.Column(elem_classes=["section-card"]):
+
+        gr.Markdown("## Your Preliminary Results")
+
+        analysis_status_output = gr.HTML(
+            value=""
+        )
+
+        preview_output = gr.HTML(
+            value=""
+        )
+
+    # -------------------------
+    # PAYMENT INSTRUCTIONS
+    # -------------------------
+
+    with gr.Column(elem_classes=["section-card"]):
+
+        gr.Markdown("## Payment Instructions")
+
+        payment_instructions_output = gr.HTML(
+            value="""
+            <div class="status-pending">
+                Complete your photo analysis to receive
+                your payment instructions.
+            </div>
+            """
+        )
+
+    # -------------------------
+    # PAYMENT VERIFICATION
+    # -------------------------
+
+    with gr.Column(elem_classes=["section-card"]):
+
+        gr.Markdown("## Payment Verification")
+
+        gr.Markdown(
+            """
+            After submitting your payment screenshot through
+            the Google Form, our team will manually verify
+            your payment.
+
+            Use the button below to check your latest status.
+            """
+        )
+
+        payment_status_button = gr.Button(
+            "Check My Payment Status",
+            variant="secondary"
+        )
+
+        payment_status_output = gr.HTML(
+            value="""
+            <div class="status-pending">
+                Your payment status has not been checked yet.
+            </div>
+            """
+        )
+
+    # -------------------------
+    # PREMIUM REPORT DOWNLOAD
+    # -------------------------
+
+    with gr.Column(elem_classes=["section-card"]):
+
+        gr.Markdown("## Your Premium Report")
+
+        gr.Markdown(
+            """
+            Once your payment has been manually verified,
+            you can generate and download your premium PDF report.
+            """
+        )
+
+        download_button = gr.Button(
+            "Generate My Premium Report",
+            variant="primary",
+            elem_classes=["primary-button"]
+        )
+
+        report_download_output = gr.File(
+            label="Your Premium PDF Report",
+            interactive=False
+        )
+
+        report_download_status = gr.HTML(
+            value=""
+        )
+
+    # -------------------------
+    # FOOTER
+    # -------------------------
+
+    gr.HTML(
+        """
+        <div style="
+            text-align:center;
+            padding:30px 10px;
+            color:#938793;
+            font-size:12px;
+            line-height:1.8;
+        ">
+            <strong>Haneul Studio Pro</strong><br>
+            Your Beauty. Your Colours. Your Signature.<br>
+            India
+        </div>
+        """
+    )
+
+    # ========================================================
+    # 5. CONNECT THE ANALYSE BUTTON
+    # ========================================================
+
+    analyse_button.click(
+        fn=handle_analysis_and_payment,
+
+        inputs=[
+            customer_name_input,
+            photo1_input,
+            photo2_input,
+            photo3_input,
+        ],
+
+        outputs=[
+            customer_user_id,
+            customer_record_state,
+            preview_output,
+            analysis_status_output,
+            payment_instructions_output,
+        ]
+    )
+
+    # ========================================================
+    # 6. CONNECT PAYMENT STATUS REFRESH
+    # ========================================================
+
+    payment_status_button.click(
+        fn=refresh_customer_payment_status,
+
+        inputs=[
+            customer_user_id
+        ],
+
+        outputs=[
+            payment_status_output
+        ]
+    )
+
+    # ========================================================
+    # 7. CONNECT SECURE PDF DOWNLOAD
+    # ========================================================
+
+    download_button.click(
+        fn=handle_report_download,
+
+        inputs=[
+            customer_user_id
+        ],
+
+        outputs=[
+            report_download_output,
+            report_download_status,
+        ]
+    )
+
+
+logger.info(
+    "Section 18 loaded: complete Gradio customer interface."
+)
+
+
+# ============================================================
+# SECTION 19 — LAUNCH APPLICATION
+# ============================================================
+
+if __name__ == "__main__":
+
+    logger.info(
+        "Starting Haneul Studio Pro India..."
+    )
+
+    demo.launch(
+        server_name="0.0.0.0",
+        server_port=int(os.getenv("PORT", "7860")),
+        show_error=True
+    )
+
+
+
+
