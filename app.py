@@ -1774,3 +1774,144 @@ def save_customer_preview(
 
 logger.info("Section 9 loaded: Google Sheets preview saving.")
 
+
+
+
+
+# ============================================================
+# SECTION 10 — SAVE PENDING ANALYSIS PRIVATELY IN GOOGLE DRIVE
+# ============================================================
+
+from googleapiclient.http import MediaIoBaseUpload
+
+
+def save_pending_analysis_to_drive(
+    user_id: str,
+    customer_record: Dict[str, Any],
+):
+    """
+    Save the customer's analysis and preview as a private JSON file
+    in the configured Google Drive folder.
+
+    The file is used by the Google Form submission trigger.
+    It is not a customer-facing report.
+    """
+
+    if not user_id or not str(user_id).strip():
+        raise ValueError("Customer User ID is required.")
+
+    if not isinstance(customer_record, dict):
+        raise ValueError("Customer record is invalid.")
+
+    if customer_record.get("user_id") != user_id:
+        raise ValueError("User ID does not match the customer record.")
+
+    analysis = customer_record.get("analysis")
+    preview = customer_record.get("preview")
+
+    if not isinstance(analysis, dict) or not isinstance(preview, list):
+        raise ValueError("Customer analysis or preview is missing.")
+
+    # Prepare the exact content needed after payment form submission.
+    pending_data = {
+        "user_id": user_id,
+        "created_at": customer_record.get("created_at"),
+        "analysis": analysis,
+        "preview": preview,
+        "preview_results": prepare_preview_results_text(
+            analysis,
+            preview,
+        ),
+        "analysis_json": prepare_analysis_json(analysis),
+    }
+
+    json_content = json.dumps(
+        pending_data,
+        ensure_ascii=False,
+        indent=2,
+    )
+
+    file_name = f"HSP_PENDING_{user_id}.json"
+
+    sheets_service, drive_service = get_google_services()
+
+    # Check whether a pending file already exists for this User ID.
+    query = (
+        f"'{INDIA_DRIVE_FOLDER_ID}' in parents "
+        f"and name = '{file_name}' "
+        "and trashed = false"
+    )
+
+    existing = (
+        drive_service.files()
+        .list(
+            q=query,
+            fields="files(id,name)",
+            pageSize=10,
+        )
+        .execute()
+        .get("files", [])
+    )
+
+    media = MediaIoBaseUpload(
+        io.BytesIO(json_content.encode("utf-8")),
+        mimetype="application/json",
+        resumable=False,
+    )
+
+    if len(existing) > 1:
+        raise RuntimeError(
+            "Multiple pending files exist for this User ID. "
+            "Please resolve the duplicate files in Google Drive."
+        )
+
+    if existing:
+        file_id = existing[0]["id"]
+
+        drive_service.files().update(
+            fileId=file_id,
+            media_body=media,
+        ).execute()
+
+        logger.info(
+            "Updated pending analysis file for User ID %s.",
+            user_id,
+        )
+
+    else:
+        metadata = {
+            "name": file_name,
+            "mimeType": "application/json",
+            "parents": [INDIA_DRIVE_FOLDER_ID],
+            "appProperties": {
+                "haneul_user_id": user_id,
+                "haneul_file_type": "pending_analysis",
+            },
+        }
+
+        created_file = (
+            drive_service.files()
+            .create(
+                body=metadata,
+                media_body=media,
+                fields="id,name",
+            )
+            .execute()
+        )
+
+        file_id = created_file["id"]
+
+        logger.info(
+            "Saved pending analysis file for User ID %s.",
+            user_id,
+        )
+
+    return {
+        "success": True,
+        "user_id": user_id,
+        "drive_file_id": file_id,
+        "file_name": file_name,
+    }
+
+
+logger.info("Section 10 loaded: private pending analysis storage.")
