@@ -1,1 +1,13 @@
 
+# Keep text files consistent across operating systems
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+
+# Preserve image and document files as binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.zip binary
+
